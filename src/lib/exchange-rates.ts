@@ -10,8 +10,11 @@ import {
 import { logger } from "@/lib/logger";
 import { eq } from "drizzle-orm";
 
-const FRANKFURTER_URL =
-  "https://api.frankfurter.app/latest?base=EUR&symbols=USD,JPY,GBP,CNY,CHF,AUD,CAD,HKD,SGD,KRW,MXN,INR,NZD,SEK,NOK,PLN,TRY,ZAR,BRL,DKK";
+const RATE_QUERY =
+  "latest?base=EUR&symbols=USD,JPY,GBP,CNY,CHF,AUD,CAD,HKD,SGD,KRW,MXN,INR,NZD,SEK,NOK,PLN,TRY,ZAR,BRL,DKK";
+const FRANKFURTER_URL = `https://api.frankfurter.app/${RATE_QUERY}`;
+/** Same ECB reference rates in the same response format, asked only when Frankfurter fails */
+const FALLBACK_URL = `https://allratestoday.com/api/compat/frankfurter/${RATE_QUERY}`;
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const API_TIMEOUT_MS = 5000;
@@ -26,34 +29,45 @@ interface FrankfurterResponse {
 }
 
 /**
- * Fetches fresh exchange rates from the Frankfurter API.
+ * Fetches fresh exchange rates from one rate API.
  * Returns null if the API is unreachable or returns invalid data.
  */
-async function fetchRatesFromApi(): Promise<Record<string, number> | null> {
+async function fetchRatesFrom(url: string, name: string): Promise<Record<string, number> | null> {
   try {
-    const response = await fetch(FRANKFURTER_URL, {
+    const response = await fetch(url, {
       next: { revalidate: 0 }, // disable Next.js caching — we manage TTL ourselves
       // Every page computes with these rates, so a slow API must not hold up rendering
       signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
 
     if (!response.ok) {
-      logger.warn(`Frankfurter API returned status ${response.status}`, "fetchRatesFromApi");
+      logger.warn(`${name} API returned status ${response.status}`, "fetchRatesFromApi");
       return null;
     }
 
     const data: FrankfurterResponse = await response.json();
 
     if (!data?.rates || typeof data.rates !== "object") {
-      logger.warn("Frankfurter API returned unexpected format", "fetchRatesFromApi");
+      logger.warn(`${name} API returned unexpected format`, "fetchRatesFromApi");
       return null;
     }
 
     return data.rates;
   } catch (error) {
-    logger.error("Failed to fetch from Frankfurter API", "fetchRatesFromApi", error);
+    logger.error(`Failed to fetch from ${name} API`, "fetchRatesFromApi", error);
     return null;
   }
+}
+
+/**
+ * Fetches fresh exchange rates from Frankfurter, then from the fallback host.
+ * Returns null if both are unreachable or return invalid data.
+ */
+async function fetchRatesFromApi(): Promise<Record<string, number> | null> {
+  return (
+    (await fetchRatesFrom(FRANKFURTER_URL, "Frankfurter")) ??
+    (await fetchRatesFrom(FALLBACK_URL, "Fallback rate"))
+  );
 }
 
 /**
